@@ -252,6 +252,81 @@ async def test_admin_events_search_masking_and_truncation(client, admin_token, d
     assert (await client.get("/api/analytics/admin/events")).status_code == 401
 
 
+async def test_admin_user_email_reveal(client, admin_token, db):
+    """明细页/用户页点击账户时按需取回完整邮箱（列表仍脱敏，只有这条端点出明文）。"""
+    from datetime import UTC, datetime
+
+    from downloadany_backend.models import User
+
+    now = datetime.now(UTC)
+    u = User(email="dengjun07@example.com", password_hash="y" * 40,
+             email_verified=True, created_at=now)
+    db.add(u)
+    db.commit()
+    seed_event(db, "login_succeeded", created_at=now, user_id=u.id)
+    seed_event(db, "app_open", created_at=now)  # 匿名行
+
+    ok = await client.get(f"/api/analytics/admin/users/{u.id}/email", headers=ADMIN_HEADERS)
+    assert ok.status_code == 200
+    assert ok.json() == {
+        "user_id": u.id,
+        "email": "dengjun07@example.com",
+        "email_verified": True,
+    }
+
+    # 未授权 401（路由级 require_admin 已覆盖，这里显式钉住新增端点）
+    assert (await client.get(f"/api/analytics/admin/users/{u.id}/email")).status_code == 401
+    # 不存在的用户 404，不得回显"该用户无邮箱"之类差异
+    assert (await client.get("/api/analytics/admin/users/999999/email",
+                             headers=ADMIN_HEADERS)).status_code == 404
+
+    # 明细行带 user_id，前端才知道该向哪个账户发请求；匿名行为 None
+    page = (await client.get("/api/analytics/admin/events",
+                             headers=ADMIN_HEADERS, params={"days": 30})).json()
+    row = next(i for i in page["items"] if i["event_type"] == "login_succeeded")
+    assert row["user_id"] == u.id
+    assert row["email_masked"] == "d***@example.com"  # 列表口径不变
+    anon = next(i for i in page["items"] if i["event_type"] != "login_succeeded")
+    assert anon["user_id"] is None
+
+
+async def test_admin_feedback_email_masked_in_list_revealed_on_demand(client, admin_token, db):
+    """系统页最近反馈要能拿到用户留的邮箱：列表脱敏，点一次取一条。"""
+    from datetime import UTC, datetime
+
+    from downloadany_backend.models import Feedback
+
+    now = datetime.now(UTC)
+    with_mail = Feedback(kind="bug", text="测试反馈：下载卡住", email="contact_me@example.com",
+                         app_version="1.0.0", platform="Win32", device_id="d1",
+                         ip_address="1.2.3.4", created_at=now)
+    without_mail = Feedback(kind="suggestion", text="没留邮箱", app_version="", platform="",
+                            device_id="d2", ip_address="", created_at=now)
+    db.add_all([with_mail, without_mail])
+    db.commit()
+
+    res = await client.get("/api/analytics/admin/system?days=30", headers=ADMIN_HEADERS)
+    assert res.status_code == 200
+    rows = {r["text"]: r for r in res.json()["feedback_recent"]}
+    assert rows["测试反馈：下载卡住"]["email_masked"] == "c***@example.com"
+    assert rows["测试反馈：下载卡住"]["id"] == with_mail.id
+    assert rows["没留邮箱"]["email_masked"] is None
+    # 反向断言：明文邮箱不得从列表接口漏出去
+    assert "contact_me@" not in res.text
+
+    ok = await client.get(f"/api/analytics/admin/feedback/{with_mail.id}/email", headers=ADMIN_HEADERS)
+    assert ok.status_code == 200
+    assert ok.json() == {"feedback_id": with_mail.id, "email": "contact_me@example.com"}
+
+    # 没留邮箱 / 不存在的反馈都走 404，不给"存在但为空"的差异
+    assert (await client.get(f"/api/analytics/admin/feedback/{without_mail.id}/email",
+                             headers=ADMIN_HEADERS)).status_code == 404
+    assert (await client.get("/api/analytics/admin/feedback/999999/email",
+                             headers=ADMIN_HEADERS)).status_code == 404
+    # 鉴权仍由路由级 require_admin 兜住
+    assert (await client.get(f"/api/analytics/admin/feedback/{with_mail.id}/email")).status_code == 401
+
+
 async def test_admin_system_device_latest_releases_feedback(client, admin_token, db):
     from datetime import UTC, datetime, timedelta
 
@@ -330,14 +405,25 @@ async def test_admin_endpoints_are_read_only(client, admin_token, db):
     today = utcnow()
     seed_event(db, "download_completed", created_at=today, media_title="X",
                media_url="https://www.youtube.com/")
-    seed_user(db, created_at=today, with_password=True)
+    seeded_user = seed_user(db, created_at=today, with_password=True)
+    from downloadany_backend.models import Feedback
+
+    seeded_feedback = Feedback(kind="bug", text="守卫用反馈", email="guard@example.com",
+                               app_version="1.0.0", platform="Win32", device_id="d",
+                               ip_address="1.2.3.4", created_at=today)
+    db.add(seeded_feedback)
+    db.commit()
     db.flush()
     counts_before = {
         table.name: db.scalar(select(func.count()).select_from(table))
         for table in Base.metadata.sorted_tables
     }
 
-    for path in _ADMIN_PATHS:
+    for path in [
+        *_ADMIN_PATHS,
+        f"/api/analytics/admin/users/{seeded_user.id}/email",
+        f"/api/analytics/admin/feedback/{seeded_feedback.id}/email",
+    ]:
         r = await client.get(path, headers=ADMIN_HEADERS)
         assert r.status_code == 200, path
 

@@ -7,7 +7,7 @@
 
 from datetime import UTC, date, datetime, time, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import and_, case, distinct, func, select
 from sqlalchemy.orm import Session
@@ -459,6 +459,7 @@ class AdminEventRow(BaseModel):
     app_version: str
     masked_ip: str
     email_masked: str | None
+    user_id: int | None  # 明文邮箱按需取回的用键（见 /users/{user_id}/email）
     error: str | None
 
 
@@ -524,18 +525,63 @@ def admin_events(
                 app_version=event.app_version,
                 masked_ip=_mask_ip(event.ip_address),
                 email_masked=_mask_email(email),
+                user_id=event.user_id,
                 error=(error[:200] + ("…" if len(error) > 200 else "")) if error else None,
             )
         )
     return AdminEventsPage(total=total, offset=offset, limit=limit, items=items)
 
 
+class AdminUserEmail(BaseModel):
+    user_id: int
+    email: str
+    email_verified: bool
+
+
+@router.get("/users/{user_id}/email", response_model=AdminUserEmail)
+def admin_user_email(user_id: int, db: Session = Depends(get_db)):
+    """按需取回单个账户的完整邮箱：列表口径依旧脱敏，明文只在点进某一行时出。
+
+    脱敏是默认而非唯一口径（设计文档 §5.3）——运营需要凭邮箱联系用户，
+    因此把"批量导出"与"逐条查看"分开：本端点一次只出一个 user_id，且不落审计以外
+    的任何持久化，路由级 require_admin 保证仅管理令牌可用。
+    """
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    return AdminUserEmail(
+        user_id=user.id,
+        email=user.email,
+        email_verified=bool(user.email_verified),
+    )
+
+
 class AdminFeedbackRow(BaseModel):
+    id: int
     kind: str
     text: str
     app_version: str
     platform: str
+    email_masked: str | None  # 用户反馈时自愿留的联系邮箱，明文见 /feedback/{id}/email
     created_at: datetime
+
+
+class AdminFeedbackEmail(BaseModel):
+    feedback_id: int
+    email: str
+
+
+@router.get("/feedback/{feedback_id}/email", response_model=AdminFeedbackEmail)
+def admin_feedback_email(feedback_id: int, db: Session = Depends(get_db)):
+    """按需取回反馈人留的邮箱，便于回信跟进。
+
+    与 /users/{user_id}/email 同一口径：列表只出脱敏值，这里一次一条。
+    没留邮箱与反馈不存在都返回 404，避免用探测区分"有记录但未留邮箱"。
+    """
+    feedback = db.get(Feedback, feedback_id)
+    if feedback is None or not feedback.email:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该反馈没有可用邮箱")
+    return AdminFeedbackEmail(feedback_id=feedback.id, email=feedback.email)
 
 
 class AdminReleaseRow(BaseModel):
@@ -634,10 +680,12 @@ def admin_system(days: int = 30, db: Session = Depends(get_db)):
         feedback_count=feedback_count,
         feedback_recent=[
             AdminFeedbackRow(
+                id=f.id,
                 kind=f.kind,
                 text=f.text[:300] + ("…" if len(f.text) > 300 else ""),
                 app_version=f.app_version,
                 platform=f.platform,
+                email_masked=_mask_email(f.email),
                 created_at=f.created_at,
             )
             for f in recent
