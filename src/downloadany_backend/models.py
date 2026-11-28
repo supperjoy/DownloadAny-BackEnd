@@ -180,6 +180,8 @@ class DesktopRelease(Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     rollout_percent: Mapped[int] = mapped_column(Integer, default=100)
     minimum_version: Mapped[str | None] = mapped_column(String(64))
+    # 强制更新：命中的客户端必须升级完成才能继续使用解析/下载服务（客户端 v1.0.1+ 生效）。
+    forced: Mapped[bool] = mapped_column(Boolean, default=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     published_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

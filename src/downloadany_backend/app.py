@@ -11,7 +11,7 @@ from .analytics_routes import router as analytics_router
 from .feedback_routes import router as feedback_router
 from .media_routes import router as media_router
 from .routes import router
-from .schema_migrations import migrate_feedback_contact
+from .schema_migrations import migrate_desktop_release_forced, migrate_feedback_contact
 from .update_routes import router as update_router
 
 # uvicorn 默认只配置 uvicorn.* 的日志器；root 无 handler 时，应用包的 INFO
@@ -30,6 +30,7 @@ async def lifespan(_: FastAPI):
     # Create fresh tables first, then upgrade schemas from older deployments.
     Base.metadata.create_all(bind=engine)
     migrate_feedback_contact(engine)
+    migrate_desktop_release_forced(engine)
     yield
 
 

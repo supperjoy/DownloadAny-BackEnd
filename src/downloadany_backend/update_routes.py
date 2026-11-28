@@ -67,6 +67,7 @@ class DesktopReleaseIn(BaseModel):
     notes: str = ""
     rollout_percent: int = Field(default=100, ge=0, le=100)
     minimum_version: str | None = None
+    forced: bool = False
     active: bool = True
     published_at: datetime | None = None
 
@@ -101,6 +102,7 @@ class ComponentReleaseIn(BaseModel):
 class ReleaseControl(BaseModel):
     rollout_percent: int | None = Field(default=None, ge=0, le=100)
     minimum_version: str | None = None
+    forced: bool | None = None
     active: bool | None = None
 
 
@@ -127,8 +129,10 @@ async def desktop_update(
     newer = [item for item in releases if _version(item.version) > current]
     newer.sort(key=lambda item: _version(item.version), reverse=True)
     for item in newer:
-        forced = bool(item.minimum_version and current < _version(item.minimum_version))
-        if not forced and not _eligible(device_id, f"desktop:{item.id}", item.rollout_percent):
+        # minimum_version 只用于绕过灰度桶；真正的"强制更新"是独立的 forced 字段，
+        # 由客户端 update_policy 消费（tauri 插件本身会忽略这个额外字段）。
+        bypass_rollout = bool(item.minimum_version and current < _version(item.minimum_version))
+        if not bypass_rollout and not _eligible(device_id, f"desktop:{item.id}", item.rollout_percent):
             continue
         # Server / Dynamic format: this endpoint already resolved the platform from
         # {target}/{arch}, so return the single url+signature directly (plugin 2.14.1
@@ -139,6 +143,7 @@ async def desktop_update(
             "signature": item.signature,
             "notes": item.notes,
             "pub_date": item.published_at.isoformat() + "Z",
+            "forced": bool(item.forced),
         }
     response.status_code = status.HTTP_204_NO_CONTENT
     return None
@@ -237,6 +242,7 @@ async def control_desktop(
         "active": release.active,
         "rollout_percent": release.rollout_percent,
         "minimum_version": release.minimum_version,
+        "forced": release.forced,
     }
 
 
