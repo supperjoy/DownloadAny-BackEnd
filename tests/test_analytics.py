@@ -130,6 +130,22 @@ async def test_web_event_limit_rejects_before_database_insert_and_recovers(clien
 @pytest.mark.parametrize("event_type", [
     "screen_view", "dialog_opened", "setting_changed", "download_cancel_requested",
     "download_enqueue_failed", "login_succeeded", "signup_succeeded", "feedback_submitted", "parse_blocked",
+    "convert_files_added",
+    "convert_target_changed",
+    "convert_batch_started",
+    "convert_started",
+    "convert_completed",
+    "convert_failed",
+    "convert_cancel_requested",
+    "convert_cancelled",
+    "convert_batch_finished",
+    "compress_selected",
+    "compress_quality_changed",
+    "compress_preview_ready",
+    "compress_preview_failed",
+    "compress_save_started",
+    "compress_completed",
+    "compress_failed",
 ])
 async def test_desktop_behavior_events_are_recorded_without_counting_download_completion(client, db, admin_token, event_type):
     payload = event_payload(event_type) | {"format_id": "history"}

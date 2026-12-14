@@ -63,6 +63,22 @@ EventType = Literal[
     "setting_changed",
     "download_cancel_requested",
     "download_enqueue_failed",
+    "convert_files_added",
+    "convert_target_changed",
+    "convert_batch_started",
+    "convert_started",
+    "convert_completed",
+    "convert_failed",
+    "convert_cancel_requested",
+    "convert_cancelled",
+    "convert_batch_finished",
+    "compress_selected",
+    "compress_quality_changed",
+    "compress_preview_ready",
+    "compress_preview_failed",
+    "compress_save_started",
+    "compress_completed",
+    "compress_failed",
 ]
 
 
